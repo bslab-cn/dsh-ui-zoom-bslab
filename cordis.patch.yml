@@ -1,0 +1,9 @@
+# dsh-ui-scale bundle patch
+- insert:
+    - id: ui-scale
+      name: "dsh-ui-scale"
+      config:
+        enabled: true
+        mode: "auto-docked"
+        scalePercent: 120
+        smallScreenMaxWidth: 1920
