@@ -1,7 +1,32 @@
 {
   "name": "dsh-ui-scale",
   "version": "0.1.0",
-  "description": "DSH 桌面端全界面清晰放大插件：连接外接显示器（如 Studio Display）时在笔记本副屏自动放大全界面字体与按钮，拔掉带出门单屏使用或拖到大屏时自动恢复 100% 正常字号，零弹窗偏移。",
+  "description": "Multi-Monitor Auto UI Zoom for DeepSeek Harness (DSH): automatically scales interface fonts and controls on the laptop secondary display when connected to an external monitor (e.g. Studio Display), and restores 100% scale on single screen or main display with zero popover offset.",
+  "author": "dawangjiaowolaixunshan-dot",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale.git"
+  },
+  "homepage": "https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale#readme",
+  "bugs": {
+    "url": "https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "zoom",
+    "ui-zoom",
+    "auto-zoom",
+    "scale",
+    "ui-scale",
+    "display",
+    "multi-monitor",
+    "studio-display",
+    "hidpi",
+    "font-size",
+    "macos"
+  ],
   "type": "module",
   "license": "MIT",
   "main": "./index.js",
@@ -18,7 +43,9 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "README.en.md",
+    "LICENSE"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5"
