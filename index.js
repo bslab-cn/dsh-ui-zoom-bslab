@@ -77,12 +77,29 @@ export function checkDshConnectionRejection(connection, req) {
   return 401;
 }
 
+export function isAllowedOrigin(req) {
+  const secFetchSite = String(req?.headers?.["sec-fetch-site"] || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+  const origin = req?.headers?.origin;
+  if (!origin) return true;
+  if (origin === "null") return false;
+  if (origin.startsWith("dsh-app://")) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "::1" || parsed.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function guardDshRouteHandler(connection, handler) {
   return (req, res) => {
     const rejection = checkDshConnectionRejection(connection, req);
     if (rejection !== undefined) {
       res.writeHead(rejection, {
         "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
       });
       res.end(rejection === 401 ? "unauthorized" : "forbidden");
@@ -230,6 +247,40 @@ function getMountedServerSet() {
   return globalThis.__DSH_UI_SCALE_MOUNTED_SERVERS__;
 }
 
+export async function handleDisplayStateRequest(req, res, { readDisplayState, defaults } = {}) {
+  const sendJson = (status, body) => {
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify(body));
+  };
+  if ((req?.method || "GET").toUpperCase() !== "GET") {
+    return sendJson(405, { ok: false, error: "method not allowed" });
+  }
+  if (!isAllowedOrigin(req)) {
+    return sendJson(403, { ok: false, error: "forbidden cross-origin request" });
+  }
+  try {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const force = url.searchParams.get("force") === "1";
+    const state = await readDisplayState(force);
+    return sendJson(200, {
+      ...state,
+      defaults,
+    });
+  } catch {
+    return sendJson(200, {
+      supported: false,
+      displayCount: null,
+      hasExternalDisplay: null,
+      externalNames: [],
+      source: "route-error",
+    });
+  }
+}
+
 function mountDisplayStateRoute(scope, webServer, connection, config) {
   if (!webServer || typeof webServer.register !== "function") return false;
   if (!hasDshConnectionGate(connection)) return false;
@@ -243,37 +294,9 @@ function mountDisplayStateRoute(scope, webServer, connection, config) {
   const route = {
     kind: "exact",
     path: "/plugins/ui-scale/display-state",
-    handler: guardDshRouteHandler(connection, async (req, res) => {
-      try {
-        const url = new URL(req.url || "/", "http://127.0.0.1");
-        const force = url.searchParams.get("force") === "1";
-        const state = await readDisplayState(force);
-        res.writeHead(200, {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-        });
-        res.end(
-          JSON.stringify({
-            ...state,
-            defaults: normalizedDefaults,
-          }),
-        );
-      } catch {
-        res.writeHead(200, {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-        });
-        res.end(
-          JSON.stringify({
-            supported: false,
-            displayCount: null,
-            hasExternalDisplay: null,
-            externalNames: [],
-            source: "route-error",
-          }),
-        );
-      }
-    }),
+    handler: guardDshRouteHandler(connection, (req, res) =>
+      handleDisplayStateRequest(req, res, { readDisplayState, defaults: normalizedDefaults }),
+    ),
   };
 
   const registerRoute = () => {

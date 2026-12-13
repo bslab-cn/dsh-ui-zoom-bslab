@@ -9,6 +9,8 @@ import {
   clampUiScalePercent,
   createCachedDisplayProbe,
   guardDshRouteHandler,
+  handleDisplayStateRequest,
+  isAllowedOrigin,
   normalizeUiScaleConfig,
   parseMacDisplaysJson,
   probeMacDisplayState,
@@ -692,5 +694,65 @@ test("resize 风暴 rAF 合批、DOM 增量零冗余写入、缓存防闪烁与�
   disposeFn();
   assert.equal(cancelledRafs, 1);
   assert.equal(rafQueue.size, 0);
+});
+
+test("第7轮安全攻防：display-state 路由强制 GET、Origin:null/cross-site 拦截与 nosniff 响应头", async () => {
+  assert.equal(isAllowedOrigin({ headers: { origin: "null" } }), false);
+  assert.equal(isAllowedOrigin({ headers: { "sec-fetch-site": "cross-site" } }), false);
+  assert.equal(isAllowedOrigin({ headers: { origin: "https://evil.example" } }), false);
+  assert.equal(isAllowedOrigin({ headers: { origin: "http://127.0.0.1:4200" } }), true);
+  assert.equal(isAllowedOrigin({ headers: { origin: "dsh-app://app" } }), true);
+
+  const makeRes = () => {
+    let status = 0;
+    let headers = {};
+    let body = "";
+    return {
+      writeHead(code, h) { status = code; headers = h || {}; },
+      end(chunk) { body = String(chunk || ""); },
+      get status() { return status; },
+      get headers() { return headers; },
+      get body() { return body; },
+    };
+  };
+
+  // 非 GET 方法拒绝 405
+  const r405 = makeRes();
+  await handleDisplayStateRequest(
+    { method: "POST", url: "/plugins/ui-scale/display-state", headers: {} },
+    r405,
+    { readDisplayState: async () => ({ supported: true }) },
+  );
+  assert.equal(r405.status, 405);
+  assert.equal(r405.headers["X-Content-Type-Options"], "nosniff");
+
+  // Origin: null 与 cross-site 拒绝 403
+  const rNull = makeRes();
+  await handleDisplayStateRequest(
+    { method: "GET", url: "/plugins/ui-scale/display-state", headers: { origin: "null" } },
+    rNull,
+    { readDisplayState: async () => ({ supported: true }) },
+  );
+  assert.equal(rNull.status, 403);
+  assert.equal(rNull.headers["X-Content-Type-Options"], "nosniff");
+
+  const rCross = makeRes();
+  await handleDisplayStateRequest(
+    { method: "GET", url: "/plugins/ui-scale/display-state", headers: { "sec-fetch-site": "cross-site" } },
+    rCross,
+    { readDisplayState: async () => ({ supported: true }) },
+  );
+  assert.equal(rCross.status, 403);
+
+  // 正常同源 GET 放行并返回 nosniff
+  const rOk = makeRes();
+  await handleDisplayStateRequest(
+    { method: "GET", url: "/plugins/ui-scale/display-state", headers: { origin: "http://127.0.0.1:4200" } },
+    rOk,
+    { readDisplayState: async () => ({ supported: true, hasExternalDisplay: false }), defaults: { mode: "auto-docked" } },
+  );
+  assert.equal(rOk.status, 200);
+  assert.equal(rOk.headers["X-Content-Type-Options"], "nosniff");
+  assert.equal(JSON.parse(rOk.body).supported, true);
 });
 
