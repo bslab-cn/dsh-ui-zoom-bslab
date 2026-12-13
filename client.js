@@ -9,6 +9,8 @@ window.__ModuleLoader__.load({
     const inject = ["slots"];
 
     const STORAGE_KEY = "dsh_ui_scale_prefs_v1";
+    const HOST_DISPLAY_CACHE_KEY = "dsh_ui_scale_host_display_v1";
+    const HOST_DISPLAY_CACHE_TTL_MS = 5 * 60 * 1000;
     const TOKEN_STYLE_ID = "dsh-ui-scale-tokens";
     const UI_STYLE_ID = "dsh-ui-scale-ui";
     const TOAST_ID = "dsh-ui-scale-toast";
@@ -16,6 +18,8 @@ window.__ModuleLoader__.load({
     const MIN_PERCENT = 105;
     const MAX_PERCENT = 135;
     const STEP_PERCENT = 5;
+    const MIN_SMALL_SCREEN_WIDTH = 1024;
+    const MAX_SMALL_SCREEN_WIDTH = 3000;
     const DEFAULT_PREFS = Object.freeze({
       mode: "auto-docked",
       scalePercent: 120,
@@ -38,7 +42,18 @@ window.__ModuleLoader__.load({
       { key: "xxxs-strong-11", weight: 500, size: 11, line: 14 },
     ];
 
+    function isBlankOrNonNumeric(raw) {
+      return (
+        raw === null ||
+        raw === undefined ||
+        typeof raw === "boolean" ||
+        typeof raw === "object" ||
+        (typeof raw === "string" && raw.trim() === "")
+      );
+    }
+
     function clampPercent(raw) {
+      if (isBlankOrNonNumeric(raw)) return DEFAULT_PREFS.scalePercent;
       const n = Math.round(Number(raw));
       if (!Number.isFinite(n)) return DEFAULT_PREFS.scalePercent;
       const snapped = Math.round(n / STEP_PERCENT) * STEP_PERCENT;
@@ -50,12 +65,17 @@ window.__ModuleLoader__.load({
         raw?.mode === "always" || raw?.mode === "off" || raw?.mode === "auto-docked"
           ? raw.mode
           : DEFAULT_PREFS.mode;
-      const scalePercent = clampPercent(raw?.scalePercent ?? DEFAULT_PREFS.scalePercent);
-      const maxW = Number(raw?.smallScreenMaxWidth);
-      const smallScreenMaxWidth =
-        Number.isFinite(maxW) && maxW >= 1024 && maxW <= 3000
-          ? Math.round(maxW)
-          : DEFAULT_PREFS.smallScreenMaxWidth;
+      const scalePercent = clampPercent(raw?.scalePercent);
+      let smallScreenMaxWidth = DEFAULT_PREFS.smallScreenMaxWidth;
+      if (!isBlankOrNonNumeric(raw?.smallScreenMaxWidth)) {
+        const maxW = Number(raw.smallScreenMaxWidth);
+        if (Number.isFinite(maxW) && maxW > 0) {
+          smallScreenMaxWidth = Math.min(
+            MAX_SMALL_SCREEN_WIDTH,
+            Math.max(MIN_SMALL_SCREEN_WIDTH, Math.round(maxW)),
+          );
+        }
+      }
       return { mode, scalePercent, smallScreenMaxWidth };
     }
 
@@ -68,7 +88,8 @@ window.__ModuleLoader__.load({
      */
     function decideActiveScale(prefsInput, envInput = {}) {
       const prefs = normalizePrefs(prefsInput);
-      const screenWidth = Number(envInput.screenWidth) || 0;
+      const rawScreenWidth = Number(envInput.screenWidth);
+      const screenWidth = Number.isFinite(rawScreenWidth) && rawScreenWidth > 0 ? rawScreenWidth : 0;
       const hasExternalFromHost =
         typeof envInput.hasExternalDisplay === "boolean" ? envInput.hasExternalDisplay : null;
       const isExtended =
@@ -99,7 +120,6 @@ window.__ModuleLoader__.load({
       }
 
       const hasExternal = hasExternalFromHost !== null ? hasExternalFromHost : isExtended === true;
-      const isSmallScreen = screenWidth > 0 && screenWidth <= prefs.smallScreenMaxWidth;
 
       if (!hasExternal) {
         return {
@@ -111,6 +131,17 @@ window.__ModuleLoader__.load({
         };
       }
 
+      if (screenWidth <= 0) {
+        return {
+          active: false,
+          scale: 1,
+          percent: 100,
+          reason: "unknown-screen",
+          summary: `已连接 ${extLabel} · 等待屏幕尺寸就绪，暂持 100%`,
+        };
+      }
+
+      const isSmallScreen = screenWidth <= prefs.smallScreenMaxWidth;
       if (!isSmallScreen) {
         return {
           active: false,
@@ -481,33 +512,82 @@ window.__ModuleLoader__.load({
       } catch {}
     }
 
+    function loadCachedHostDisplayState() {
+      try {
+        const raw = window.localStorage.getItem(HOST_DISPLAY_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.hasExternalDisplay !== "boolean") return null;
+        if (!Number.isFinite(parsed.updatedAt) || Date.now() - parsed.updatedAt > HOST_DISPLAY_CACHE_TTL_MS) {
+          return null;
+        }
+        return {
+          hasExternalDisplay: parsed.hasExternalDisplay,
+          externalNames: Array.isArray(parsed.externalNames) ? parsed.externalNames.filter(Boolean) : [],
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    function saveCachedHostDisplayState(state) {
+      try {
+        if (!state || typeof state.hasExternalDisplay !== "boolean") return;
+        window.localStorage.setItem(
+          HOST_DISPLAY_CACHE_KEY,
+          JSON.stringify({
+            hasExternalDisplay: state.hasExternalDisplay,
+            externalNames: Array.isArray(state.externalNames) ? state.externalNames.filter(Boolean) : [],
+            updatedAt: Date.now(),
+          }),
+        );
+      } catch {}
+    }
+
+    let activeInstanceDispose = null;
+
     function apply(ctx, config = {}) {
       if (config?.enabled === false) return;
 
       const install = () => {
+        if (typeof activeInstanceDispose === "function") {
+          try {
+            activeInstanceDispose();
+          } catch {}
+          activeInstanceDispose = null;
+        }
+
         const initialDefaults = normalizePrefs({
           mode: config?.mode,
           scalePercent: config?.scalePercent,
           smallScreenMaxWidth: config?.smallScreenMaxWidth,
         });
         let prefs = loadStoredPrefs() || initialDefaults;
-        let hostDisplayState = {
+        let hostDisplayState = loadCachedHostDisplayState() || {
           hasExternalDisplay: null,
           externalNames: [],
         };
         let lastDecision = null;
+        let lastAppliedDomKey = null;
         let toastTimer = null;
         let pollTimer = null;
         let hostDebounceTimer = null;
+        let resizeRafId = null;
+        let resizeFallbackTimer = null;
         let lastHostProbeAt = 0;
+        let probeSeq = 0;
+        let inflightProbe = null;
+        let pendingForceProbe = false;
+        let probeAbortCtrl = null;
         let disposed = false;
+        let patchingStyle = false;
 
         const listeners = new Set();
         const patchedStyles = new Map();
 
         function notify() {
           const snapshot = getSnapshot();
-          for (const fn of listeners) {
+          for (const fn of [...listeners]) {
             try {
               fn(snapshot);
             } catch {}
@@ -516,7 +596,14 @@ window.__ModuleLoader__.load({
 
         function readScreenEnv() {
           const scr = window.screen || {};
-          const screenWidth = Number(scr.width) || Number(window.innerWidth) || 0;
+          const scrW = Number(scr.width);
+          const winW = Number(window.innerWidth);
+          const screenWidth =
+            Number.isFinite(scrW) && scrW > 0
+              ? scrW
+              : Number.isFinite(winW) && winW > 0
+                ? winW
+                : 0;
           const isExtended = typeof scr.isExtended === "boolean" ? scr.isExtended : null;
           return {
             screenWidth,
@@ -533,6 +620,7 @@ window.__ModuleLoader__.load({
         }
 
         function ensureBaseStyles() {
+          if (!document.head) return;
           if (!document.getElementById(TOKEN_STYLE_ID)) {
             const tokenTag = document.createElement("style");
             tokenTag.id = TOKEN_STYLE_ID;
@@ -547,18 +635,34 @@ window.__ModuleLoader__.load({
           }
         }
 
+        function pruneDisconnectedPatchedStyles() {
+          for (const el of patchedStyles.keys()) {
+            if (!el || el.isConnected === false) {
+              patchedStyles.delete(el);
+            }
+          }
+        }
+
         function patchStyleElement(styleEl) {
           if (!isTargetPluginStyle(styleEl)) return;
-          if (patchedStyles.has(styleEl)) return;
-          const orig = styleEl.textContent || "";
-          const next = rewritePluginCss(orig);
-          if (next !== orig) {
-            patchedStyles.set(styleEl, orig);
-            styleEl.textContent = next;
+          const current = styleEl.textContent || "";
+          if (patchedStyles.has(styleEl)) {
+            if (current.includes("--dsh-ui-scale")) return;
+          }
+          const next = rewritePluginCss(current);
+          if (next !== current) {
+            patchedStyles.set(styleEl, current);
+            patchingStyle = true;
+            try {
+              styleEl.textContent = next;
+            } finally {
+              patchingStyle = false;
+            }
           }
         }
 
         function patchAllPluginStyles() {
+          pruneDisconnectedPatchedStyles();
           const styles = document.head?.querySelectorAll("style") || [];
           for (const el of styles) {
             patchStyleElement(el);
@@ -566,14 +670,19 @@ window.__ModuleLoader__.load({
         }
 
         function restoreAllPluginStyles() {
-          for (const [el, orig] of patchedStyles.entries()) {
-            try {
-              if (el && el.isConnected) {
-                el.textContent = orig;
-              }
-            } catch {}
+          patchingStyle = true;
+          try {
+            for (const [el, orig] of patchedStyles.entries()) {
+              try {
+                if (el && el.isConnected !== false) {
+                  el.textContent = orig;
+                }
+              } catch {}
+            }
+            patchedStyles.clear();
+          } finally {
+            patchingStyle = false;
           }
-          patchedStyles.clear();
         }
 
         function applyDecisionToDom(decision) {
@@ -581,6 +690,10 @@ window.__ModuleLoader__.load({
           const root = document.documentElement;
           const body = document.body;
           if (!root || !body) return;
+
+          const domKey = `${decision.active ? 1 : 0}:${decision.scale}:${prefs.mode}`;
+          if (lastAppliedDomKey === domKey) return;
+          lastAppliedDomKey = domKey;
 
           if (decision.active && decision.scale !== 1) {
             patchAllPluginStyles();
@@ -609,12 +722,13 @@ window.__ModuleLoader__.load({
           toast.setAttribute("data-show", "1");
           if (toastTimer) clearTimeout(toastTimer);
           toastTimer = setTimeout(() => {
+            toastTimer = null;
             toast?.removeAttribute("data-show");
           }, 1800);
         }
 
         function evaluateAndApply({ announce = false } = {}) {
-          if (disposed) return;
+          if (disposed) return false;
           const env = readScreenEnv();
           const decision = decideActiveScale(prefs, env);
           const changed =
@@ -633,62 +747,144 @@ window.__ModuleLoader__.load({
           if (announce) {
             showToast(decision.summary);
           }
+          return changed;
         }
 
         async function refreshHostDisplayState(force = false) {
           if (disposed) return;
           const now = Date.now();
-          if (!force && now - lastHostProbeAt < 2500) return;
+          if (inflightProbe) {
+            if (force) pendingForceProbe = true;
+            return inflightProbe;
+          }
+          if (!force && now - lastHostProbeAt < 2500) {
+            return;
+          }
+
           lastHostProbeAt = now;
-          try {
-            const url = force
-              ? "/plugins/ui-scale/display-state?force=1"
-              : "/plugins/ui-scale/display-state";
-            const resp = await fetch(url, {
-              method: "GET",
-              credentials: "same-origin",
-              cache: "no-store",
-            });
-            if (!resp.ok) return;
-            const data = await resp.json();
-            if (disposed || !data) return;
-            if (typeof data.hasExternalDisplay === "boolean") {
-              hostDisplayState = {
-                hasExternalDisplay: data.hasExternalDisplay,
-                externalNames: Array.isArray(data.externalNames) ? data.externalNames : [],
-              };
-              evaluateAndApply();
+          const mySeq = ++probeSeq;
+          const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+          probeAbortCtrl = abortCtrl;
+
+          const run = (async () => {
+            try {
+              const url = force
+                ? "/plugins/ui-scale/display-state?force=1"
+                : "/plugins/ui-scale/display-state";
+              const resp = await fetch(url, {
+                method: "GET",
+                credentials: "same-origin",
+                cache: "no-store",
+                ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+              });
+              if (!resp || !resp.ok) return;
+              const data = await resp.json();
+              if (disposed || mySeq !== probeSeq || !data) return;
+              if (typeof data.hasExternalDisplay === "boolean") {
+                const nextState = {
+                  hasExternalDisplay: data.hasExternalDisplay,
+                  externalNames: Array.isArray(data.externalNames) ? data.externalNames : [],
+                };
+                hostDisplayState = nextState;
+                saveCachedHostDisplayState(nextState);
+                evaluateAndApply();
+              }
+            } catch {} finally {
+              if (mySeq === probeSeq) {
+                inflightProbe = null;
+                probeAbortCtrl = null;
+                if (pendingForceProbe && !disposed) {
+                  pendingForceProbe = false;
+                  void refreshHostDisplayState(true);
+                }
+              }
             }
-          } catch {}
+          })();
+
+          inflightProbe = run;
+          return run;
         }
 
         function scheduleHostProbe(force = false, delayMs = 250) {
+          if (disposed) return;
           if (hostDebounceTimer) clearTimeout(hostDebounceTimer);
           hostDebounceTimer = setTimeout(() => {
-            void refreshHostDisplayState(force);
+            hostDebounceTimer = null;
+            if (!disposed) void refreshHostDisplayState(force);
           }, delayMs);
         }
 
-        function updatePrefs(patch, { announce = false } = {}) {
-          prefs = normalizePrefs({ ...prefs, ...patch });
-          saveStoredPrefs(prefs);
-          evaluateAndApply({ announce });
-          notify();
+        function cancelScheduledResizeEvaluate() {
+          if (resizeRafId !== null && typeof window?.cancelAnimationFrame === "function") {
+            try {
+              window.cancelAnimationFrame(resizeRafId);
+            } catch {}
+          }
+          resizeRafId = null;
+          if (resizeFallbackTimer !== null) {
+            clearTimeout(resizeFallbackTimer);
+            resizeFallbackTimer = null;
+          }
         }
 
-        // 监听动态注入的插件样式
+        function scheduleResizeEvaluate() {
+          if (disposed) return;
+          if (resizeRafId !== null || resizeFallbackTimer !== null) return;
+          const run = () => {
+            resizeRafId = null;
+            resizeFallbackTimer = null;
+            evaluateAndApply();
+          };
+          if (typeof window?.requestAnimationFrame === "function") {
+            resizeRafId = window.requestAnimationFrame(run);
+          } else {
+            resizeFallbackTimer = setTimeout(run, 16);
+          }
+        }
+
+        function updatePrefs(patch, { announce = false } = {}) {
+          const prevPrefs = prefs;
+          const nextPrefs = normalizePrefs({ ...prefs, ...patch });
+          const prefsChanged =
+            prevPrefs.mode !== nextPrefs.mode ||
+            prevPrefs.scalePercent !== nextPrefs.scalePercent ||
+            prevPrefs.smallScreenMaxWidth !== nextPrefs.smallScreenMaxWidth;
+          prefs = nextPrefs;
+          saveStoredPrefs(prefs);
+          const decisionChanged = evaluateAndApply({ announce });
+          if (!decisionChanged && prefsChanged) {
+            notify();
+          }
+        }
+
+        // 监听动态注入的插件样式（含内容更新）并清理已卸载节点引用
         const headObserver = new MutationObserver((mutations) => {
-          if (disposed || !lastDecision?.active) return;
+          if (disposed || patchingStyle || !lastDecision?.active) return;
           for (const m of mutations) {
-            for (const node of m.addedNodes) {
-              if (node && node.nodeType === 1 && node.tagName === "STYLE") {
-                patchStyleElement(node);
+            if (m.type === "childList") {
+              for (const node of m.removedNodes || []) {
+                if (node && node.nodeType === 1 && node.tagName === "STYLE") {
+                  patchedStyles.delete(node);
+                }
+              }
+              for (const node of m.addedNodes || []) {
+                if (node && node.nodeType === 1 && node.tagName === "STYLE") {
+                  patchStyleElement(node);
+                }
+              }
+              if (m.target && m.target.nodeType === 1 && m.target.tagName === "STYLE") {
+                patchStyleElement(m.target);
+              }
+            } else if (m.type === "characterData") {
+              const parent = m.target?.parentElement;
+              if (parent && parent.tagName === "STYLE") {
+                patchStyleElement(parent);
               }
             }
           }
         });
         if (document.head) {
-          headObserver.observe(document.head, { childList: true });
+          headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
         }
 
         // 快捷键：Option + Command + = / - / 0
@@ -717,7 +913,7 @@ window.__ModuleLoader__.load({
         document.addEventListener("keydown", onKeyDown, true);
 
         const onWindowResize = () => {
-          evaluateAndApply();
+          scheduleResizeEvaluate();
           if (prefs.mode === "auto-docked") scheduleHostProbe(true, 350);
         };
         const onWindowFocus = () => {
@@ -731,7 +927,7 @@ window.__ModuleLoader__.load({
           }
         };
         const onScreenChange = () => {
-          evaluateAndApply();
+          scheduleResizeEvaluate();
           if (prefs.mode === "auto-docked") scheduleHostProbe(true, 200);
         };
 
@@ -776,7 +972,7 @@ window.__ModuleLoader__.load({
                 const sub = (next) => setSnap(next);
                 listeners.add(sub);
                 setSnap(getSnapshot());
-                void refreshHostDisplayState(true);
+                void refreshHostDisplayState(false);
                 return () => {
                   listeners.delete(sub);
                 };
@@ -876,11 +1072,21 @@ window.__ModuleLoader__.load({
         evaluateAndApply();
         void refreshHostDisplayState(true);
 
-        return () => {
+        const dispose = () => {
+          if (disposed) return;
           disposed = true;
+          if (activeInstanceDispose === dispose) {
+            activeInstanceDispose = null;
+          }
+          cancelScheduledResizeEvaluate();
           if (pollTimer) clearInterval(pollTimer);
           if (hostDebounceTimer) clearTimeout(hostDebounceTimer);
           if (toastTimer) clearTimeout(toastTimer);
+          try {
+            probeAbortCtrl?.abort();
+          } catch {}
+          probeAbortCtrl = null;
+          inflightProbe = null;
           headObserver.disconnect();
           document.removeEventListener("keydown", onKeyDown, true);
           window.removeEventListener("resize", onWindowResize);
@@ -904,6 +1110,9 @@ window.__ModuleLoader__.load({
           document.getElementById(TOAST_ID)?.remove();
           listeners.clear();
         };
+
+        activeInstanceDispose = dispose;
+        return dispose;
       };
 
       if (ctx && typeof ctx.effect === "function") {

@@ -4,7 +4,52 @@ export const name = "dsh-ui-scale";
 export const inject = [];
 
 const CACHE_TTL_MS = 1500;
+const MIN_FORCE_COOLDOWN_MS = 400;
 const PROFILER_TIMEOUT_MS = 4000;
+const MIN_SCALE_PERCENT = 105;
+const MAX_SCALE_PERCENT = 135;
+const STEP_SCALE_PERCENT = 5;
+const DEFAULT_SCALE_PERCENT = 120;
+const MIN_SMALL_SCREEN_WIDTH = 1024;
+const MAX_SMALL_SCREEN_WIDTH = 3000;
+const DEFAULT_SMALL_SCREEN_WIDTH = 1920;
+
+function isBlankOrNonNumeric(raw) {
+  return (
+    raw === null ||
+    raw === undefined ||
+    typeof raw === "boolean" ||
+    typeof raw === "object" ||
+    (typeof raw === "string" && raw.trim() === "")
+  );
+}
+
+export function clampUiScalePercent(raw) {
+  if (isBlankOrNonNumeric(raw)) return DEFAULT_SCALE_PERCENT;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return DEFAULT_SCALE_PERCENT;
+  const snapped = Math.round(n / STEP_SCALE_PERCENT) * STEP_SCALE_PERCENT;
+  return Math.min(MAX_SCALE_PERCENT, Math.max(MIN_SCALE_PERCENT, snapped));
+}
+
+export function normalizeUiScaleConfig(config = {}) {
+  const mode =
+    config?.mode === "always" || config?.mode === "off" || config?.mode === "auto-docked"
+      ? config.mode
+      : "auto-docked";
+  const scalePercent = clampUiScalePercent(config?.scalePercent);
+  let smallScreenMaxWidth = DEFAULT_SMALL_SCREEN_WIDTH;
+  if (!isBlankOrNonNumeric(config?.smallScreenMaxWidth)) {
+    const rawWidth = Number(config.smallScreenMaxWidth);
+    if (Number.isFinite(rawWidth) && rawWidth > 0) {
+      smallScreenMaxWidth = Math.min(
+        MAX_SMALL_SCREEN_WIDTH,
+        Math.max(MIN_SMALL_SCREEN_WIDTH, Math.round(rawWidth)),
+      );
+    }
+  }
+  return { mode, scalePercent, smallScreenMaxWidth };
+}
 
 function safeCtxGet(ctx, key) {
   if (!ctx) return null;
@@ -149,16 +194,24 @@ export function probeMacDisplayState({ execFileImpl = execFile, platform = proce
   });
 }
 
-function createCachedDisplayProbe() {
+export function createCachedDisplayProbe({
+  probeImpl = probeMacDisplayState,
+  cacheTtlMs = CACHE_TTL_MS,
+  minForceCooldownMs = MIN_FORCE_COOLDOWN_MS,
+} = {}) {
   let cached = null;
   let inflight = null;
   return async (force = false) => {
     const now = Date.now();
-    if (!force && cached && now - cached.checkedAt < CACHE_TTL_MS) {
-      return cached;
+    if (cached) {
+      const age = now - cached.checkedAt;
+      if ((!force && age < cacheTtlMs) || (force && age < minForceCooldownMs)) {
+        return cached;
+      }
     }
     if (inflight) return inflight;
-    inflight = probeMacDisplayState()
+    inflight = Promise.resolve()
+      .then(() => probeImpl())
       .then((result) => {
         if (result && result.supported) cached = result;
         return result;
@@ -170,13 +223,23 @@ function createCachedDisplayProbe() {
   };
 }
 
+function getMountedServerSet() {
+  if (!(globalThis.__DSH_UI_SCALE_MOUNTED_SERVERS__ instanceof WeakSet)) {
+    globalThis.__DSH_UI_SCALE_MOUNTED_SERVERS__ = new WeakSet();
+  }
+  return globalThis.__DSH_UI_SCALE_MOUNTED_SERVERS__;
+}
+
 function mountDisplayStateRoute(scope, webServer, connection, config) {
   if (!webServer || typeof webServer.register !== "function") return false;
   if (!hasDshConnectionGate(connection)) return false;
-  if (globalThis.__DSH_UI_SCALE_ROUTES_MOUNTED__) return true;
+  const mountedServers = getMountedServerSet();
+  if (mountedServers.has(webServer)) return true;
+  mountedServers.add(webServer);
   globalThis.__DSH_UI_SCALE_ROUTES_MOUNTED__ = true;
 
   const readDisplayState = createCachedDisplayProbe();
+  const normalizedDefaults = normalizeUiScaleConfig(config);
   const route = {
     kind: "exact",
     path: "/plugins/ui-scale/display-state",
@@ -192,11 +255,7 @@ function mountDisplayStateRoute(scope, webServer, connection, config) {
         res.end(
           JSON.stringify({
             ...state,
-            defaults: {
-              mode: config?.mode || "auto-docked",
-              scalePercent: Number(config?.scalePercent) || 120,
-              smallScreenMaxWidth: Number(config?.smallScreenMaxWidth) || 1920,
-            },
+            defaults: normalizedDefaults,
           }),
         );
       } catch {
@@ -220,6 +279,7 @@ function mountDisplayStateRoute(scope, webServer, connection, config) {
   const registerRoute = () => {
     const disposer = webServer.register(route);
     return () => {
+      mountedServers.delete(webServer);
       globalThis.__DSH_UI_SCALE_ROUTES_MOUNTED__ = false;
       try {
         if (typeof disposer === "function") disposer();
@@ -239,6 +299,13 @@ function mountDisplayStateRoute(scope, webServer, connection, config) {
 export function apply(ctx, config = {}) {
   if (config?.enabled === false) return;
   let mounted = false;
+  let disposed = false;
+
+  if (typeof ctx?.effect === "function") {
+    ctx.effect(() => () => {
+      disposed = true;
+    });
+  }
 
   const directWs = safeCtxGet(ctx, "webServer");
   const directConn = safeCtxGet(ctx, "connection");
@@ -247,7 +314,7 @@ export function apply(ctx, config = {}) {
   }
   if (!mounted && typeof ctx?.inject === "function") {
     ctx.inject(["webServer", "connection"], (sub) => {
-      if (mounted) return;
+      if (mounted || disposed) return;
       const ws = safeCtxGet(sub, "webServer");
       const conn = safeCtxGet(sub, "connection");
       if (ws && conn) {

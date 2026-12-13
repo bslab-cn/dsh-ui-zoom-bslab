@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 import {
+  clampUiScalePercent,
+  createCachedDisplayProbe,
   guardDshRouteHandler,
+  normalizeUiScaleConfig,
   parseMacDisplaysJson,
   probeMacDisplayState,
 } from "./index.js";
@@ -435,5 +438,259 @@ test("端到端 DOM 生命周期: 自动放大 -> 改写插件样式 -> 拔掉�
   assert.equal(bodyAttrs.get("data-dsh-ui-scale-active"), undefined);
   assert.equal(rootProps.get("--dsh-ui-scale"), undefined);
   assert.equal(styleById.get("dsh-ui-scale-tokens"), undefined);
+});
+
+test("边界钳制: clampPercent / normalizePrefs / normalizeUiScaleConfig 严格拦截空值、布尔与越界值", () => {
+  // 空串、null、false、数组等非数字输入不得误触 Number("")===0 而变成 105，必须回退默认 120
+  assert.equal(client.clampPercent(""), 120);
+  assert.equal(client.clampPercent("   "), 120);
+  assert.equal(client.clampPercent(null), 120);
+  assert.equal(client.clampPercent(undefined), 120);
+  assert.equal(client.clampPercent(false), 120);
+  assert.equal(client.clampPercent([]), 120);
+  assert.equal(client.clampPercent(NaN), 120);
+  assert.equal(client.clampPercent(Infinity), 120);
+  // 合法数值越界钳制与 5 步进对齐
+  assert.equal(client.clampPercent(-100), 105);
+  assert.equal(client.clampPercent(999), 135);
+  assert.equal(client.clampPercent(118), 120);
+  assert.equal(client.clampPercent(112), 110);
+
+  const prefs1 = client.normalizePrefs({ mode: "bogus", scalePercent: "", smallScreenMaxWidth: 500 });
+  assert.deepEqual({ ...prefs1 }, { mode: "auto-docked", scalePercent: 120, smallScreenMaxWidth: 1024 });
+
+  const prefs2 = client.normalizePrefs({ mode: "always", scalePercent: 200, smallScreenMaxWidth: 5000 });
+  assert.deepEqual({ ...prefs2 }, { mode: "always", scalePercent: 135, smallScreenMaxWidth: 3000 });
+
+  assert.equal(clampUiScalePercent(""), 120);
+  assert.equal(clampUiScalePercent(9999), 135);
+  assert.deepEqual(normalizeUiScaleConfig({ mode: "bad", scalePercent: -50, smallScreenMaxWidth: 9999 }), {
+    mode: "auto-docked",
+    scalePercent: 105,
+    smallScreenMaxWidth: 3000,
+  });
+
+  // 屏幕宽度未就绪 (<=0) 时不误判为大屏
+  const unknownScr = client.decideActiveScale(
+    { mode: "auto-docked", scalePercent: 120 },
+    { screenWidth: 0, hasExternalDisplay: true, externalNames: ["Studio Display"] },
+  );
+  assert.equal(unknownScr.active, false);
+  assert.equal(unknownScr.reason, "unknown-screen");
+});
+
+test("createCachedDisplayProbe: force 模式具备最小冷却窗口与并发合批防风暴", async () => {
+  let probeCalls = 0;
+  const cachedProbe = createCachedDisplayProbe({
+    cacheTtlMs: 1500,
+    minForceCooldownMs: 400,
+    probeImpl: async () => {
+      probeCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        supported: true,
+        displayCount: 2,
+        hasExternalDisplay: true,
+        externalNames: ["Studio Display"],
+        displays: [],
+        source: "mock",
+        checkedAt: Date.now(),
+      };
+    },
+  });
+
+  // 并发 5 次 force 探测仅触发 1 次底层 system_profiler 调用
+  const results = await Promise.all([
+    cachedProbe(true),
+    cachedProbe(true),
+    cachedProbe(true),
+    cachedProbe(true),
+    cachedProbe(true),
+  ]);
+  assert.equal(probeCalls, 1);
+  assert.equal(results.every((r) => r.hasExternalDisplay === true), true);
+
+  // 冷却窗口内再次 force 仍复用缓存，不重复拉起子进程
+  await cachedProbe(true);
+  assert.equal(probeCalls, 1);
+});
+
+test("resize 风暴 rAF 合批、DOM 增量零冗余写入、缓存防闪烁与彻底清理", async () => {
+  const headChildren = [];
+  const styleById = new Map();
+  const bodyAttrs = new Map();
+  const rootProps = new Map();
+  const bodyProps = new Map();
+  const storage = new Map();
+  const winListeners = new Map();
+  let styleQueryCount = 0;
+  let rootSetPropCount = 0;
+  let fetchCount = 0;
+
+  // 预置 1 分钟前缓存的宿主机探测状态，验证首屏立即可用不闪烁
+  storage.set(
+    "dsh_ui_scale_host_display_v1",
+    JSON.stringify({ hasExternalDisplay: true, externalNames: ["Studio Display"], updatedAt: Date.now() }),
+  );
+
+  const origCss = ".btn{height:28px;font-size:13px}";
+  headChildren.push({
+    nodeType: 1,
+    tagName: "STYLE",
+    id: "",
+    dataset: { plugin: "demo" },
+    textContent: origCss,
+    isConnected: true,
+  });
+
+  const documentMock = {
+    hidden: false,
+    documentElement: {
+      style: {
+        setProperty(k, v) {
+          rootSetPropCount += 1;
+          rootProps.set(k, v);
+        },
+        removeProperty(k) { rootProps.delete(k); },
+      },
+    },
+    body: {
+      style: {
+        setProperty(k, v) { bodyProps.set(k, v); },
+        removeProperty(k) { bodyProps.delete(k); },
+      },
+      setAttribute(k, v) { bodyAttrs.set(k, v); },
+      getAttribute(k) { return bodyAttrs.get(k); },
+      removeAttribute(k) { bodyAttrs.delete(k); },
+      appendChild() {},
+    },
+    head: {
+      appendChild(el) {
+        headChildren.push(el);
+        if (el.id) styleById.set(el.id, el);
+      },
+      querySelectorAll(sel) {
+        if (sel === "style") styleQueryCount += 1;
+        return sel === "style" ? headChildren : [];
+      },
+    },
+    createElement(tag) {
+      return {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        id: "",
+        dataset: {},
+        textContent: "",
+        isConnected: true,
+        remove() {
+          this.isConnected = false;
+          if (this.id) styleById.delete(this.id);
+        },
+      };
+    },
+    getElementById(id) { return styleById.get(id) || null; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let rafSeq = 0;
+  const rafQueue = new Map();
+  let cancelledRafs = 0;
+  const timers = new Map();
+  let timerSeq = 0;
+  let screenWidth = 1728;
+
+  const windowMock = {
+    innerWidth: 1728,
+    get screen() {
+      return { width: screenWidth, isExtended: true, addEventListener() {}, removeEventListener() {} };
+    },
+    localStorage: {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(k, String(v)); },
+    },
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); },
+    requestAnimationFrame(fn) {
+      const id = ++rafSeq;
+      rafQueue.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      if (rafQueue.delete(id)) cancelledRafs += 1;
+    },
+  };
+
+  let loadedMod = null;
+  const code = readFileSync(join(__dir, "client.js"), "utf8");
+  const sandbox = {
+    window: Object.assign(windowMock, {
+      __ModuleLoader__: { load(spec) { loadedMod = spec.factory(() => ({})); } },
+    }),
+    document: documentMock,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    fetch: async () => {
+      fetchCount += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        ok: true,
+        async json() {
+          return { supported: true, hasExternalDisplay: true, externalNames: ["Studio Display"] };
+        },
+      };
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: (fn) => {
+      const id = ++timerSeq;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    AbortController: globalThis.AbortController,
+    console,
+  };
+
+  vm.runInNewContext(code, sandbox, { filename: "client.js" });
+
+  let disposeFn = null;
+  loadedMod.apply({ effect(fn) { disposeFn = fn(); } }, { enabled: true, mode: "auto-docked", scalePercent: 120 });
+
+  // 1. 靠缓存首屏同步即激活 120%，无须等待后端探测即可无闪烁渲染
+  assert.equal(bodyAttrs.get("data-dsh-ui-scale-active"), "1");
+  assert.equal(rootProps.get("--dsh-ui-scale"), "1.2");
+  const initialSetCount = rootSetPropCount;
+  const initialQueryCount = styleQueryCount;
+
+  // 2. 等待初始 probe 返回（状态不变），不应重复改写 DOM 样式
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(fetchCount, 1);
+  assert.equal(rootSetPropCount, initialSetCount, "决策未变时不得冗余写入 style 属性");
+  assert.equal(styleQueryCount, initialQueryCount, "决策未变时不得重复扫描 head <style>");
+
+  // 3. 连续触发 30 次 resize 风暴 -> 仅排队 1 个 rAF 且 debounce 仅保留 1 个待探测定时器
+  const resizeHandler = winListeners.get("resize");
+  for (let i = 0; i < 30; i++) {
+    resizeHandler();
+  }
+  assert.equal(rafQueue.size, 1, "30 次高频 resize 必须合批为单帧 rAF");
+  assert.equal(timers.size, 1, "30 次高频 resize 必须防抖合并为 1 个宿主机探测定时器");
+
+  // 执行该帧 rAF（仍在小屏，状态未变）-> DOM 零多余写入
+  for (const [id, fn] of [...rafQueue.entries()]) {
+    rafQueue.delete(id);
+    fn();
+  }
+  assert.equal(rootSetPropCount, initialSetCount);
+
+  // 4. 触发 resize 但未等 rAF 执行即卸载 -> 挂起 rAF 必须被 cancelAnimationFrame 清理
+  resizeHandler();
+  assert.equal(rafQueue.size, 1);
+  disposeFn();
+  assert.equal(cancelledRafs, 1);
+  assert.equal(rafQueue.size, 0);
 });
 
