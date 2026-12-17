@@ -1,7 +1,7 @@
-# dsh-ui-scale bundle patch
+# dsh-ui-zoom-bslab bundle patch
 - insert:
     - id: ui-scale
-      name: "dsh-ui-scale"
+      name: "dsh-ui-zoom-bslab"
       config:
         enabled: true
         mode: "auto-docked"

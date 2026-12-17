@@ -1,4 +1,4 @@
-# DSH Multi-Monitor Auto UI Zoom (`dsh-ui-scale` v0.1.0)
+# DSH Multi-Monitor Auto UI Zoom (`dsh-ui-zoom-bslab` v0.1.0)
 
 > [简体中文](./README.md) | **English**
 >

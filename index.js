@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 
-export const name = "dsh-ui-scale";
+export const name = "dsh-ui-zoom-bslab";
 export const inject = [];
 
 const CACHE_TTL_MS = 1500;

@@ -1,11 +1,11 @@
 window.__ModuleLoader__.load({
-  id: "dsh-ui-scale",
+  id: "dsh-ui-zoom-bslab",
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
     Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 
-    const name = "dsh-ui-scale";
+    const name = "dsh-ui-zoom-bslab";
     const inject = ["slots"];
 
     const STORAGE_KEY = "dsh_ui_scale_prefs_v1";

@@ -1,15 +1,15 @@
 {
-  "name": "dsh-ui-scale",
+  "name": "dsh-ui-zoom-bslab",
   "version": "0.1.0",
   "description": "Multi-Monitor Auto UI Zoom for DeepSeek Harness (DSH): automatically scales interface fonts and controls on the laptop secondary display when connected to an external monitor (e.g. Studio Display), and restores 100% scale on single screen or main display with zero popover offset.",
-  "author": "dawangjiaowolaixunshan-dot",
+  "author": "BSLab <https://bslab.cn>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale.git"
+    "url": "git+https://github.com/bslab-cn/dsh-ui-zoom-bslab.git"
   },
-  "homepage": "https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale#readme",
+  "homepage": "https://bslab.cn",
   "bugs": {
-    "url": "https://github.com/dawangjiaowolaixunshan-dot/dsh-ui-scale/issues"
+    "url": "https://github.com/bslab-cn/dsh-ui-zoom-bslab/issues"
   },
   "keywords": [
     "dsh",
@@ -25,7 +25,8 @@
     "studio-display",
     "hidpi",
     "font-size",
-    "macos"
+    "macos",
+    "bslab"
   ],
   "type": "module",
   "license": "MIT",
