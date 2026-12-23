@@ -567,6 +567,14 @@ window.__ModuleLoader__.load({
           hasExternalDisplay: null,
           externalNames: [],
         };
+        const fallbackDisplayState = () => {
+          const extended = window.screen?.isExtended;
+          if (typeof extended === "boolean") {
+            return { hasExternalDisplay: extended, externalNames: extended ? hostDisplayState.externalNames || [] : [] };
+          }
+          if (hostDisplayState.hasExternalDisplay === true) return hostDisplayState;
+          return { hasExternalDisplay: false, externalNames: [] };
+        };
         let lastDecision = null;
         let lastAppliedDomKey = null;
         let toastTimer = null;
@@ -578,6 +586,13 @@ window.__ModuleLoader__.load({
         let probeSeq = 0;
         let inflightProbe = null;
         let pendingForceProbe = false;
+        const readInlineScale = (element) => ({
+          value: typeof element?.style?.getPropertyValue === "function" ? element.style.getPropertyValue("--dsh-ui-scale") : element?.style?.["--dsh-ui-scale"] || "",
+          priority: typeof element?.style?.getPropertyPriority === "function" ? element.style.getPropertyPriority("--dsh-ui-scale") : "",
+        });
+        const rootScaleOriginal = readInlineScale(document.documentElement);
+        const bodyScaleOriginal = readInlineScale(document.body);
+        let ownedScaleValue = null;
         let probeAbortCtrl = null;
         let disposed = false;
         let patchingStyle = false;
@@ -651,7 +666,7 @@ window.__ModuleLoader__.load({
           }
           const next = rewritePluginCss(current);
           if (next !== current) {
-            patchedStyles.set(styleEl, current);
+            patchedStyles.set(styleEl, { original: current, applied: next });
             patchingStyle = true;
             try {
               styleEl.textContent = next;
@@ -672,10 +687,10 @@ window.__ModuleLoader__.load({
         function restoreAllPluginStyles() {
           patchingStyle = true;
           try {
-            for (const [el, orig] of patchedStyles.entries()) {
+            for (const [el, record] of patchedStyles.entries()) {
               try {
-                if (el && el.isConnected !== false) {
-                  el.textContent = orig;
+                if (el && el.isConnected !== false && el.textContent === record.applied) {
+                  el.textContent = record.original;
                 }
               } catch {}
             }
@@ -697,12 +712,14 @@ window.__ModuleLoader__.load({
 
           if (decision.active && decision.scale !== 1) {
             patchAllPluginStyles();
-            root.style.setProperty("--dsh-ui-scale", String(decision.scale));
-            body.style.setProperty("--dsh-ui-scale", String(decision.scale));
+            ownedScaleValue = String(decision.scale);
+            root.style.setProperty("--dsh-ui-scale", ownedScaleValue);
+            body.style.setProperty("--dsh-ui-scale", ownedScaleValue);
             body.setAttribute(BODY_ACTIVE_ATTR, "1");
           } else {
-            root.style.setProperty("--dsh-ui-scale", "1");
-            body.style.setProperty("--dsh-ui-scale", "1");
+            ownedScaleValue = "1";
+            root.style.setProperty("--dsh-ui-scale", ownedScaleValue);
+            body.style.setProperty("--dsh-ui-scale", ownedScaleValue);
             body.removeAttribute(BODY_ACTIVE_ATTR);
             if (prefs.mode === "off") {
               restoreAllPluginStyles();
@@ -777,9 +794,22 @@ window.__ModuleLoader__.load({
                 cache: "no-store",
                 ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
               });
-              if (!resp || !resp.ok) return;
+              if (!resp || !resp.ok) {
+                if (!disposed && mySeq === probeSeq) {
+                  hostDisplayState = fallbackDisplayState();
+                  saveCachedHostDisplayState(hostDisplayState);
+                  evaluateAndApply();
+                }
+                return;
+              }
               const data = await resp.json();
-              if (disposed || mySeq !== probeSeq || !data) return;
+              if (disposed || mySeq !== probeSeq) return;
+              if (typeof data?.hasExternalDisplay !== "boolean") {
+                hostDisplayState = fallbackDisplayState();
+                saveCachedHostDisplayState(hostDisplayState);
+                evaluateAndApply();
+                return;
+              }
               if (typeof data.hasExternalDisplay === "boolean") {
                 const nextState = {
                   hasExternalDisplay: data.hasExternalDisplay,
@@ -789,7 +819,13 @@ window.__ModuleLoader__.load({
                 saveCachedHostDisplayState(nextState);
                 evaluateAndApply();
               }
-            } catch {} finally {
+            } catch {
+              if (!disposed && mySeq === probeSeq) {
+                hostDisplayState = fallbackDisplayState();
+                saveCachedHostDisplayState(hostDisplayState);
+                evaluateAndApply();
+              }
+            } finally {
               if (mySeq === probeSeq) {
                 inflightProbe = null;
                 probeAbortCtrl = null;
@@ -1103,8 +1139,16 @@ window.__ModuleLoader__.load({
           } catch {}
           restoreAllPluginStyles();
           document.body?.removeAttribute(BODY_ACTIVE_ATTR);
-          document.documentElement?.style.removeProperty("--dsh-ui-scale");
-          document.body?.style.removeProperty("--dsh-ui-scale");
+          const restoreScale = (element, original) => {
+            if (!element || ownedScaleValue === null) return;
+            const current = typeof element.style.getPropertyValue === "function" ? element.style.getPropertyValue("--dsh-ui-scale") : element.style["--dsh-ui-scale"];
+            if (current !== ownedScaleValue) return;
+            if (original.value && typeof element.style.setProperty === "function") element.style.setProperty("--dsh-ui-scale", original.value, original.priority);
+            else if (typeof element.style.removeProperty === "function") element.style.removeProperty("--dsh-ui-scale");
+            else delete element.style["--dsh-ui-scale"];
+          };
+          restoreScale(document.documentElement, rootScaleOriginal);
+          restoreScale(document.body, bodyScaleOriginal);
           document.getElementById(TOKEN_STYLE_ID)?.remove();
           document.getElementById(UI_STYLE_ID)?.remove();
           document.getElementById(TOAST_ID)?.remove();

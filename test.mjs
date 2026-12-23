@@ -278,12 +278,16 @@ test("端到端 DOM 生命周期: 自动放大 -> 改写插件样式 -> 拔掉�
     documentElement: {
       style: {
         setProperty(k, v) { rootProps.set(k, v); },
+        getPropertyValue(k) { return rootProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
         removeProperty(k) { rootProps.delete(k); },
       },
     },
     body: {
       style: {
         setProperty(k, v) { bodyProps.set(k, v); },
+        getPropertyValue(k) { return bodyProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
         removeProperty(k) { bodyProps.delete(k); },
       },
       setAttribute(k, v) { bodyAttrs.set(k, v); },
@@ -553,12 +557,16 @@ test("resize 风暴 rAF 合批、DOM 增量零冗余写入、缓存防闪烁与�
           rootSetPropCount += 1;
           rootProps.set(k, v);
         },
+        getPropertyValue(k) { return rootProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
         removeProperty(k) { rootProps.delete(k); },
       },
     },
     body: {
       style: {
         setProperty(k, v) { bodyProps.set(k, v); },
+        getPropertyValue(k) { return bodyProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
         removeProperty(k) { bodyProps.delete(k); },
       },
       setAttribute(k, v) { bodyAttrs.set(k, v); },
