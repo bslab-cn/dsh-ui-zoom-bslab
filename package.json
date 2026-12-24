@@ -1,13 +1,13 @@
 {
   "name": "dsh-ui-zoom-bslab",
-  "version": "0.1.1",
-  "description": "Multi-Monitor Auto UI Zoom for DeepSeek Harness (DSH): automatically scales interface fonts and controls on the laptop secondary display when connected to an external monitor (e.g. Studio Display), and restores 100% scale on single screen or main display with zero popover offset.",
+  "version": "0.1.2",
+  "description": "DSH 多屏自适应全界面清晰放大插件（BSLab）：外接大屏时在笔记本副屏自动放大字体与按钮，拔掉单屏或拖回大屏自动恢复 100%，零弹窗坐标偏移，支持快捷键微调与样式无损回退。 | Multi-Monitor Auto UI Zoom for DeepSeek Harness (DSH): scales UI cleanly on the laptop secondary display when docked, restores 100% on single screen or main display with zero popover offset.",
   "author": "BSLab <https://bslab.cn>",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bslab-cn/dsh-ui-zoom-bslab.git"
   },
-  "homepage": "https://bslab.cn",
+  "homepage": "https://github.com/bslab-cn/dsh-ui-zoom-bslab#readme",
   "bugs": {
     "url": "https://github.com/bslab-cn/dsh-ui-zoom-bslab/issues"
   },
@@ -15,6 +15,7 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "bslab",
     "zoom",
     "ui-zoom",
     "auto-zoom",
@@ -22,14 +23,34 @@
     "ui-scale",
     "display",
     "multi-monitor",
+    "dual-screen",
+    "external-monitor",
     "studio-display",
     "hidpi",
+    "retina",
     "font-size",
+    "accessibility",
+    "productivity",
     "macos",
-    "bslab"
+    "多屏缩放",
+    "自动缩放",
+    "界面放大",
+    "全界面放大",
+    "字体放大",
+    "字号缩放",
+    "外接显示器",
+    "笔记本副屏",
+    "双屏办公",
+    "高分屏",
+    "清晰放大",
+    "零偏移",
+    "护眼",
+    "大字模式",
+    "效率工具"
   ],
   "type": "module",
   "license": "MIT",
+  "icon": "./assets/icon.svg",
   "main": "./index.js",
   "exports": {
     ".": {
@@ -38,12 +59,15 @@
     },
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./icon": "./assets/icon.svg",
+    "./icon.svg": "./assets/icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "assets/",
     "README.md",
     "README.en.md",
     "LICENSE"
@@ -52,6 +76,7 @@
     "dsh": ">=0.2.2-rc.5"
   },
   "dsh": {
+    "icon": "./assets/icon.svg",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
