@@ -327,45 +327,122 @@ window.__ModuleLoader__.load({
 `;
     }
 
+    function containsUiScale(text) {
+      return typeof text === "string" && text.includes("--dsh-ui-scale");
+    }
+
+    /**
+     * 按顶层分号拆分 CSS 声明块，跳过字符串、注释与括号内的分号。
+     * 返回包含分隔符的片段列表，便于原样拼回并做声明级幂等守卫。
+     */
+    function splitDeclarations(blockText) {
+      const parts = [];
+      let start = 0;
+      let inStr = "";
+      let parenDepth = 0;
+      const len = blockText.length;
+      for (let i = 0; i < len; i += 1) {
+        const ch = blockText[i];
+        if (inStr) {
+          if (ch === "\\" && i + 1 < len) {
+            i += 1;
+            continue;
+          }
+          if (ch === inStr) inStr = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          inStr = ch;
+          continue;
+        }
+        if (ch === "/" && blockText[i + 1] === "*") {
+          const end = blockText.indexOf("*/", i + 2);
+          i = end === -1 ? len : end + 1;
+          continue;
+        }
+        if (ch === "(") {
+          parenDepth += 1;
+          continue;
+        }
+        if (ch === ")" && parenDepth > 0) {
+          parenDepth -= 1;
+          continue;
+        }
+        if (ch === ";" && parenDepth === 0) {
+          parts.push({ decl: blockText.slice(start, i), sep: ";" });
+          start = i + 1;
+        }
+      }
+      if (start < len || parts.length === 0) {
+        parts.push({ decl: blockText.slice(start), sep: "" });
+      }
+      return parts;
+    }
+
     function rewriteDeclarationBlock(blockText) {
+      if (typeof blockText !== "string" || !blockText) return blockText;
+
+      const parts = splitDeclarations(blockText);
       let hasFontSizeRewritten = false;
-      let out = blockText.replace(
-        /(^|[;\s])(font-size)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?(?:\s*;|\s*$))/gi,
-        (match, lead, prop, numStr) => {
-          const n = Number(numStr);
-          if (!Number.isFinite(n) || n < 9 || n > 24) return match;
-          hasFontSizeRewritten = true;
-          return `${lead}${prop}:calc(${numStr}px * var(--dsh-ui-scale, 1))`;
-        },
-      );
+      let fixedWidth = null;
 
-      out = out.replace(
-        /(^|[;\s])(line-height)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?(?:\s*;|\s*$))/gi,
-        (match, lead, prop, numStr) => {
-          const n = Number(numStr);
-          if (!Number.isFinite(n) || n < 12 || n > 36) return match;
-          return `${lead}${prop}:calc(${numStr}px * var(--dsh-ui-scale, 1))`;
-        },
-      );
+      for (const part of parts) {
+        if (containsUiScale(part.decl)) continue;
+        const widthMatch = part.decl.match(/(?:^|\s)width\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?\s*$)/i);
+        if (widthMatch) {
+          const w = Number(widthMatch[1]);
+          if (Number.isFinite(w)) fixedWidth = w;
+        }
+      }
 
-      if (hasFontSizeRewritten) {
-        // 仅当同一声明块包含文字字号且非固定宽高正方形图标按钮时，同步放宽紧凑高度防裁切
-        const widthMatch = out.match(/(?:^|[;\s])width\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?(?:\s*;|\s*$))/i);
-        const fixedWidth = widthMatch ? Number(widthMatch[1]) : null;
-        out = out.replace(
-          /(^|[;\s])(min-height|height)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?(?:\s*;|\s*$))/gi,
+      for (const part of parts) {
+        // 声明级幂等硬守卫：已含 --dsh-ui-scale 的声明绝不二次改写
+        if (containsUiScale(part.decl)) continue;
+
+        let nextDecl = part.decl.replace(
+          /(^\s*(?:\/\*[\s\S]*?\*\/\s*)*)(font-size)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?\s*$)/i,
           (match, lead, prop, numStr) => {
-            const h = Number(numStr);
-            if (!Number.isFinite(h) || h < 20 || h > 44) return match;
-            if (prop.toLowerCase() === "height" && fixedWidth !== null && Math.abs(fixedWidth - h) < 0.01) {
-              return match;
-            }
+            if (containsUiScale(match)) return match;
+            const n = Number(numStr);
+            if (!Number.isFinite(n) || n < 9 || n > 24) return match;
+            hasFontSizeRewritten = true;
             return `${lead}${prop}:calc(${numStr}px * var(--dsh-ui-scale, 1))`;
           },
         );
+
+        nextDecl = nextDecl.replace(
+          /(^\s*(?:\/\*[\s\S]*?\*\/\s*)*)(line-height)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?\s*$)/i,
+          (match, lead, prop, numStr) => {
+            if (containsUiScale(match)) return match;
+            const n = Number(numStr);
+            if (!Number.isFinite(n) || n < 12 || n > 36) return match;
+            return `${lead}${prop}:calc(${numStr}px * var(--dsh-ui-scale, 1))`;
+          },
+        );
+
+        part.decl = nextDecl;
       }
 
-      return out;
+      if (hasFontSizeRewritten) {
+        // 仅当同一声明块包含文字字号且非固定宽高正方形图标按钮时，同步放宽紧凑高度防裁切
+        for (const part of parts) {
+          if (containsUiScale(part.decl)) continue;
+          part.decl = part.decl.replace(
+            /(^\s*(?:\/\*[\s\S]*?\*\/\s*)*)(min-height|height)\s*:\s*(\d+(?:\.\d+)?)px(?=\s*(?:!important)?\s*$)/i,
+            (match, lead, prop, numStr) => {
+              if (containsUiScale(match)) return match;
+              const h = Number(numStr);
+              if (!Number.isFinite(h) || h < 20 || h > 44) return match;
+              if (prop.toLowerCase() === "height" && fixedWidth !== null && Math.abs(fixedWidth - h) < 0.01) {
+                return match;
+              }
+              return `${lead}${prop}:calc(${numStr}px * var(--dsh-ui-scale, 1))`;
+            },
+          );
+        }
+      }
+
+      return parts.map((p) => `${p.decl}${p.sep}`).join("");
     }
 
     /**
@@ -476,9 +553,16 @@ window.__ModuleLoader__.load({
       return result;
     }
 
+    const EXCLUDED_PLUGIN_STYLE_ID_RE = /^dsh-live-theme-(?:base|active)-style\b/i;
+    const TARGET_PLUGIN_STYLE_ID_RE =
+      /^(dsh-finder-reveal|dsh-better-sidebar|dsh-go-effort|dsh-agy-link|dsh-banana-canvas|dsh-image-video-canvas|dsh-screenshot|dsh-compact-layout|dsh-focus-summon|dsh-task-notify|dsh-omni-link|dsh-project-hub|dsh-live-theme-ui-style)/i;
+
     function isTargetPluginStyle(styleEl) {
       if (!styleEl || styleEl.tagName !== "STYLE") return false;
-      if (styleEl.id === TOKEN_STYLE_ID || styleEl.id === UI_STYLE_ID) return false;
+      const id = typeof styleEl.id === "string" ? styleEl.id : "";
+      if (id === TOKEN_STYLE_ID || id === UI_STYLE_ID) return false;
+      // 明确排除全屏动态主题背景层，避免破坏全屏 SVG 背景坐标
+      if (id && EXCLUDED_PLUGIN_STYLE_ID_RE.test(id)) return false;
       const pluginCss = styleEl.dataset?.pluginCss || "";
       const pluginName = styleEl.dataset?.plugin || "";
       if (pluginCss) {
@@ -489,8 +573,8 @@ window.__ModuleLoader__.load({
         return true;
       }
       if (pluginName) return true;
-      // 兼容常见第三方本地插件注入的样式（如 dsh-finder-reveal / dsh-better-sidebar）
-      if (styleEl.id && /^(dsh-finder-reveal|dsh-better-sidebar|dsh-go-effort|dsh-agy-link)/i.test(styleEl.id)) {
+      // 兼容桌面共存的自研插件注入的样式
+      if (id && TARGET_PLUGIN_STYLE_ID_RE.test(id)) {
         return true;
       }
       return false;
@@ -659,20 +743,23 @@ window.__ModuleLoader__.load({
         }
 
         function patchStyleElement(styleEl) {
-          if (!isTargetPluginStyle(styleEl)) return;
+          if (disposed || !isTargetPluginStyle(styleEl)) return;
           const current = styleEl.textContent || "";
-          if (patchedStyles.has(styleEl)) {
-            if (current.includes("--dsh-ui-scale")) return;
-          }
+          const record = patchedStyles.get(styleEl);
+          // 精确比对已写入结果，防止 MutationObserver 微任务回调触发自激或误覆写基线
+          if (record && current === record.applied) return;
+
           const next = rewritePluginCss(current);
-          if (next !== current) {
-            patchedStyles.set(styleEl, { original: current, applied: next });
-            patchingStyle = true;
-            try {
-              styleEl.textContent = next;
-            } finally {
-              patchingStyle = false;
-            }
+          if (next === current) {
+            if (record) patchedStyles.delete(styleEl);
+            return;
+          }
+          patchedStyles.set(styleEl, { original: current, applied: next });
+          patchingStyle = true;
+          try {
+            styleEl.textContent = next;
+          } finally {
+            patchingStyle = false;
           }
         }
 
@@ -1174,6 +1261,7 @@ window.__ModuleLoader__.load({
     exports.decideActiveScale = decideActiveScale;
     exports.buildTokenOverrideCss = buildTokenOverrideCss;
     exports.rewritePluginCss = rewritePluginCss;
+    exports.isTargetPluginStyle = isTargetPluginStyle;
     return module.exports;
   },
 });

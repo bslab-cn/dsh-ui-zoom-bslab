@@ -764,3 +764,235 @@ test("第7轮安全攻防：display-state 路由强制 GET、Origin:null/cross-s
   assert.equal(JSON.parse(rOk.body).supported, true);
 });
 
+test("rewritePluginCss: 声明级 --dsh-ui-scale 幂等硬守卫与混合声明安全改写", () => {
+  const mixedCss = [
+    ".already{font-size:calc(13px * var(--dsh-ui-scale, 1));line-height:calc(20px * var(--dsh-ui-scale, 1));height:calc(28px * var(--dsh-ui-scale, 1))}",
+    ".customVar{font-size:var(--dsh-ui-scale-base, 14px);line-height:20px}",
+    ".partial{font-size:calc(13px * var(--dsh-ui-scale, 1));line-height:22px;height:28px}",
+    ".commented{font-size:13px /* --dsh-ui-scale */;line-height:18px}",
+    '.svgBg{background-image:url("data:image/svg+xml;utf8,<svg/>");font-size:14px !important;line-height:20px !important}',
+    ".fresh{font-size:12px; /* note */ height:26px}",
+  ].join("");
+
+  const once = client.rewritePluginCss(mixedCss);
+  const twice = client.rewritePluginCss(once);
+
+  // 双倍调用严格幂等
+  assert.equal(twice, once);
+  // 已含 --dsh-ui-scale 的声明绝不被二次包裹
+  assert.ok(
+    once.includes(
+      ".already{font-size:calc(13px * var(--dsh-ui-scale, 1));line-height:calc(20px * var(--dsh-ui-scale, 1));height:calc(28px * var(--dsh-ui-scale, 1))}",
+    ),
+  );
+  assert.ok(once.includes(".customVar{font-size:var(--dsh-ui-scale-base, 14px);line-height:calc(20px * var(--dsh-ui-scale, 1))}"));
+  // 混合块中已缩放的 font-size 跳过，未缩放的 line-height 正常改写；未发生新 font-size 改写时不动 height
+  assert.ok(
+    once.includes(".partial{font-size:calc(13px * var(--dsh-ui-scale, 1));line-height:calc(22px * var(--dsh-ui-scale, 1));height:28px}"),
+  );
+  // 含 --dsh-ui-scale 注释的声明保持原样
+  assert.ok(once.includes(".commented{font-size:13px /* --dsh-ui-scale */;line-height:calc(18px * var(--dsh-ui-scale, 1))}"));
+  // data URI 内含分号不破坏声明拆分，且支持并保留 !important
+  assert.ok(
+    once.includes(
+      '.svgBg{background-image:url("data:image/svg+xml;utf8,<svg/>");font-size:calc(14px * var(--dsh-ui-scale, 1)) !important;line-height:calc(20px * var(--dsh-ui-scale, 1)) !important}',
+    ),
+  );
+  // 声明前带块注释仍能正常缩放
+  assert.ok(
+    once.includes(".fresh{font-size:calc(12px * var(--dsh-ui-scale, 1)); /* note */ height:calc(26px * var(--dsh-ui-scale, 1))}"),
+  );
+});
+
+test("isTargetPluginStyle: 覆盖全部自研插件并明确排除全屏动态主题背景层", () => {
+  const matchedIds = [
+    "dsh-finder-reveal-style",
+    "dsh-better-sidebar",
+    "dsh-go-effort-style",
+    "dsh-agy-link-style",
+    "dsh-banana-canvas-style",
+    "dsh-image-video-canvas-style",
+    "dsh-screenshot-style",
+    "dsh-compact-layout-style",
+    "dsh-focus-summon-style",
+    "dsh-task-notify-style",
+    "dsh-omni-link-style",
+    "dsh-project-hub-style",
+    "dsh-live-theme-ui-style",
+  ];
+  for (const id of matchedIds) {
+    assert.equal(
+      client.isTargetPluginStyle({ tagName: "STYLE", id, dataset: {} }),
+      true,
+      `预期命中自研插件样式 id=${id}`,
+    );
+  }
+
+  const excludedCases = [
+    { tagName: "STYLE", id: "dsh-ui-scale-tokens", dataset: {} },
+    { tagName: "STYLE", id: "dsh-ui-scale-ui", dataset: {} },
+    { tagName: "STYLE", id: "dsh-live-theme-base-style", dataset: {} },
+    { tagName: "STYLE", id: "dsh-live-theme-active-style", dataset: {} },
+    // 即使背景层带有 data-plugin 属性也必须排除
+    { tagName: "STYLE", id: "dsh-live-theme-base-style", dataset: { plugin: "dsh-live-theme" } },
+    { tagName: "STYLE", id: "dsh-live-theme-active-style", dataset: { plugin: "dsh-live-theme", pluginCss: "theme.css" } },
+    { tagName: "STYLE", id: "unrelated-style", dataset: {} },
+    { tagName: "DIV", id: "dsh-screenshot-style", dataset: {} },
+  ];
+  for (const el of excludedCases) {
+    assert.equal(
+      client.isTargetPluginStyle(el),
+      false,
+      `预期排除非目标样式 id=${el.id}`,
+    );
+  }
+});
+
+test("动态更新 <style> 内容: 按新基线重算、不触发 MutationObserver 自激死循环且卸载可恢复", () => {
+  const headChildren = [];
+  const styleById = new Map();
+  const bodyAttrs = new Map();
+  const rootProps = new Map();
+  const bodyProps = new Map();
+  let observerCb = null;
+  let textWrites = 0;
+
+  function makeReactiveStyle(id, initialText) {
+    let val = initialText;
+    return {
+      nodeType: 1,
+      tagName: "STYLE",
+      id,
+      dataset: {},
+      isConnected: true,
+      get textContent() { return val; },
+      set textContent(next) {
+        textWrites += 1;
+        val = next;
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.id) styleById.delete(this.id);
+      },
+    };
+  }
+
+  const uiStyle = makeReactiveStyle("dsh-live-theme-ui-style", ".panel{font-size:13px}");
+  const baseStyle = makeReactiveStyle("dsh-live-theme-base-style", ".bg{font-size:13px}");
+  headChildren.push(uiStyle, baseStyle);
+
+  const documentMock = {
+    hidden: false,
+    documentElement: {
+      style: {
+        setProperty(k, v) { rootProps.set(k, v); },
+        getPropertyValue(k) { return rootProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
+        removeProperty(k) { rootProps.delete(k); },
+      },
+    },
+    body: {
+      style: {
+        setProperty(k, v) { bodyProps.set(k, v); },
+        getPropertyValue(k) { return bodyProps.get(k) || ""; },
+        getPropertyPriority() { return ""; },
+        removeProperty(k) { bodyProps.delete(k); },
+      },
+      setAttribute(k, v) { bodyAttrs.set(k, v); },
+      getAttribute(k) { return bodyAttrs.get(k); },
+      removeAttribute(k) { bodyAttrs.delete(k); },
+      appendChild() {},
+    },
+    head: {
+      appendChild(el) {
+        headChildren.push(el);
+        if (el.id) styleById.set(el.id, el);
+      },
+      querySelectorAll(sel) { return sel === "style" ? headChildren : []; },
+    },
+    createElement(tag) {
+      return {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        id: "",
+        dataset: {},
+        textContent: "",
+        isConnected: true,
+        remove() {
+          this.isConnected = false;
+          if (this.id) styleById.delete(this.id);
+        },
+      };
+    },
+    getElementById(id) { return styleById.get(id) || null; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let loadedMod = null;
+  const code = readFileSync(join(__dir, "client.js"), "utf8");
+  const sandbox = {
+    window: {
+      innerWidth: 1728,
+      screen: { width: 1728, isExtended: true, addEventListener() {}, removeEventListener() {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      addEventListener() {},
+      removeEventListener() {},
+      __ModuleLoader__: {
+        load(spec) {
+          loadedMod = spec.factory(() => ({}));
+        },
+      },
+    },
+    document: documentMock,
+    MutationObserver: class {
+      constructor(cb) { observerCb = cb; }
+      observe() {}
+      disconnect() {}
+    },
+    fetch: async () => ({ ok: false }),
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    console,
+  };
+
+  vm.runInNewContext(code, sandbox, { filename: "client.js" });
+  let disposeFn = null;
+  loadedMod.apply({ effect(fn) { disposeFn = fn(); } }, { enabled: true, mode: "always", scalePercent: 120 });
+
+  // 1. 仅缩放 UI 面板样式，排除全屏背景样式
+  assert.equal(uiStyle.textContent, ".panel{font-size:calc(13px * var(--dsh-ui-scale, 1))}");
+  assert.equal(baseStyle.textContent, ".bg{font-size:13px}");
+  const writesAfterInit = textWrites;
+
+  // 2. 模拟 MutationObserver 异步通知自身写入 -> 必须零额外写入，无自激死循环
+  for (let i = 0; i < 5; i++) {
+    observerCb([{ type: "childList", target: uiStyle, addedNodes: [], removedNodes: [] }]);
+  }
+  assert.equal(textWrites, writesAfterInit);
+
+  // 3. 模拟插件自身动态更新内容（含已缩放规则 + 新增未缩放规则）-> 基于新基线重算
+  const dynamicBaseline = ".panel{font-size:calc(13px * var(--dsh-ui-scale, 1))}.sub{font-size:15px}";
+  uiStyle.textContent = dynamicBaseline;
+  const writesAfterPluginUpdate = textWrites;
+
+  observerCb([{ type: "childList", target: uiStyle, addedNodes: [], removedNodes: [] }]);
+  assert.equal(textWrites, writesAfterPluginUpdate + 1);
+  assert.equal(
+    uiStyle.textContent,
+    ".panel{font-size:calc(13px * var(--dsh-ui-scale, 1))}.sub{font-size:calc(15px * var(--dsh-ui-scale, 1))}",
+  );
+
+  // 4. 再次触发 MutationObserver -> 立即命中已写入值守卫，不自激
+  const writesAfterRescale = textWrites;
+  observerCb([{ type: "childList", target: uiStyle, addedNodes: [], removedNodes: [] }]);
+  assert.equal(textWrites, writesAfterRescale);
+
+  // 5. 卸载插件 -> 恢复为最近一次动态基线
+  disposeFn();
+  assert.equal(uiStyle.textContent, dynamicBaseline);
+  assert.equal(baseStyle.textContent, ".bg{font-size:13px}");
+});
+
