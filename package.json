@@ -1,6 +1,6 @@
 {
   "name": "dsh-ui-zoom-bslab",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DSH 多屏自适应全界面清晰放大插件（BSLab）：外接大屏时在笔记本副屏自动放大字体与按钮，拔掉单屏或拖回大屏自动恢复 100%，零弹窗坐标偏移，支持快捷键微调与样式无损回退。 | Multi-Monitor Auto UI Zoom for DeepSeek Harness (DSH): scales UI cleanly on the laptop secondary display when docked, restores 100% on single screen or main display with zero popover offset.",
   "author": "BSLab <https://bslab.cn>",
   "repository": {

@@ -1,4 +1,4 @@
-# DSH Multi-Monitor Auto UI Zoom (`dsh-ui-zoom-bslab` v0.1.2)
+# DSH Multi-Monitor Auto UI Zoom (`dsh-ui-zoom-bslab` v0.1.3)
 
 > [简体中文](./README.md) | **English**
 
@@ -65,6 +65,10 @@ dsh plugin add dsh-ui-zoom-bslab
 Or search **`dsh-ui-zoom-bslab`** (or keywords: `zoom`, `ui-zoom`, `auto-zoom`, `multi-monitor`, `ui-scale`, `hidpi`, `studio-display`) in the DeepSeek Harness Plugin Market and click Install.
 
 ## Changelog
+
+### v0.1.3
+- Added declaration-level `--dsh-ui-scale` idempotency guards and baseline recalculation when plugin `<style>` tags update dynamically.
+- Expanded automatic UI scaling coverage across all companion BSLab plugins while excluding full-screen animated theme backdrop layers.
 
 ### v0.1.2
 - Added vector icon, bilingual marketplace description, and expanded search keywords.
