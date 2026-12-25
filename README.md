@@ -1,6 +1,8 @@
 # DSH 多屏自适应全界面清晰放大插件（`dsh-ui-zoom-bslab` v0.1.3）
 
-> **简体中文** | [English](./README.en.md)
+> **简体中文** | [English](./README.en.md) | 官网：[bslab.cn](https://bslab.cn)
+>
+> **v0.1.3 更新亮点**：补齐 CSS 声明级 `--dsh-ui-scale` 幂等硬守卫与插件动态更新 `<style>` 时的基线重算，并扩展覆盖画布、截图、极简布局、任务通知、Omni 与动态主题设置面板（自动排除全屏动态背景层）。
 
 为 **DeepSeek Harness（DSH）** 桌面端打造的多屏自适应清晰放大插件（BSLab 出品）。
 外接大屏（如 Studio Display / 4K / 5K 显示器）时，把窗口拖到笔记本副屏即可自动将全界面字体与按钮清晰放大；拔掉外接屏单屏便携使用或拖回大屏时自动恢复 `100%` 正常比例，零弹窗坐标偏移。

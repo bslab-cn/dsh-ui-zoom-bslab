@@ -1,6 +1,8 @@
 # DSH Multi-Monitor Auto UI Zoom (`dsh-ui-zoom-bslab` v0.1.3)
 
-> [简体中文](./README.md) | **English**
+> [简体中文](./README.md) | **English** | Website: [bslab.cn](https://bslab.cn)
+>
+> **v0.1.3 Highlights**: Adds declaration-level `--dsh-ui-scale` idempotency guards and dynamic `<style>` baseline recalculation, expanding automatic font scaling across all companion BSLab plugins while excluding full-screen animated theme backdrops.
 
 A **multi-monitor auto UI zoom** plugin for **DeepSeek Harness (DSH)** desktop by BSLab.
 When an external display (e.g. Studio Display / 4K / 5K monitor) is connected and DSH sits on your laptop secondary display, the interface fonts and controls scale up cleanly. Unplug for single-screen travel or drag DSH onto the primary large monitor and it automatically restores `100%` scale—with zero popover offset.
